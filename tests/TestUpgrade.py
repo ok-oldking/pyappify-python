@@ -67,13 +67,14 @@ def assert_upgrade_kills_running_executable_and_replaces_it(
             deadline = time.monotonic() + timeout_seconds
             while time.monotonic() < deadline:
                 process_stopped = process.poll() is not None
-                upgraded = (
-                    executable.exists()
-                    and _sha256(executable) == EXECUTABLE_SHA256
-                )
                 update_finished = not upgrade_temporary_directory.exists()
-                if process_stopped and upgraded and update_finished:
-                    break
+                if process_stopped and update_finished:
+                    try:
+                        if _sha256(executable) == EXECUTABLE_SHA256:
+                            break
+                    except (FileNotFoundError, PermissionError):
+                        # Windows can keep the EXE locked briefly during replacement.
+                        pass
                 time.sleep(0.1)
 
             test_case.assertIsNotNone(

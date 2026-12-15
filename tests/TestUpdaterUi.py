@@ -305,6 +305,8 @@ class TestUpdaterWindow(StandaloneRepoTestCase):
             self.assertIs(job, window.pending_relaunch)
             self.assertEqual("Retry", window.retry_button.cget("text"))
             box = window.retry_mirror_box
+            # The mirror preference loads asynchronously after the job ends.
+            self.pump(lambda: str(box.cget("state")) != "disabled")
             self.assertEqual("readonly", str(box.cget("state")))
 
             # Both failed indexes are marked, and a mirror that has not failed is offered.

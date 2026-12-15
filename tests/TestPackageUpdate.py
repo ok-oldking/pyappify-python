@@ -34,6 +34,16 @@ class TestPortableLauncher(unittest.TestCase):
                 write_files(root, {"demo.exe": b"custom"})
                 self.assertFalse(package_update.install_portable_launcher())
                 self.assertEqual(_sha_file(os.path.join(root, "demo.exe")), _sha(b"custom"))
+                self.assertFalse(package_update.install_portable_launcher([_sha(b"old")]))
+                self.assertEqual(_sha_file(os.path.join(root, "demo.exe")), _sha(b"custom"))
+                write_files(root, {"demo.exe": b"older"})
+                self.assertTrue(package_update.install_portable_launcher([_sha(b"older")]))
+                self.assertEqual(_sha_file(os.path.join(root, "demo.exe")), _sha(b"new"))
+                with mock.patch.object(package_update, "read_package", side_effect=AssertionError):
+                    self.assertFalse(package_update.install_portable_launcher([_sha(b"older")]))
+                # Downgrading and returning through a legacy updater must recheck the EXE.
+                write_files(root, {"demo.exe": b"older"})
+                self.assertTrue(package_update.install_portable_launcher([_sha(b"older")]))
 
 
 def _sha(data):
@@ -151,6 +161,84 @@ class PackageTestCase(unittest.TestCase):
 
 
 class TestApply(PackageTestCase):
+    def test_failed_second_restore_keeps_backup_and_stops_job(self):
+        path = full_zip(os.path.join(self.dist, "full.zip"), "v1.1.0", V2)
+        job = dict(app_dir=self.app, version="v1.1.0", package_path=path,
+                   full_fallback={"path": path})
+        real = os.replace
+        restored = []
+
+        def fail_second(source, dest):
+            if "backup-" in str(source):
+                restored.append(source)
+                if len(restored) == 2:
+                    raise PermissionError("file locked")
+            return real(source, dest)
+
+        with mock.patch.object(package_apply, "verify", side_effect=package_apply.ApplyError("bad")) as verify, \
+                mock.patch.object(package_apply, "relaunch") as restart, \
+                mock.patch.object(os, "replace", side_effect=fail_second):
+            self.assertFalse(package_apply.run_job(job, LOG))
+        verify.assert_called_once()
+        restart.assert_not_called()
+        self.assertTrue(os.path.isfile(restored[1]))
+        package_apply.remove_leftovers(self.app)
+        self.assertTrue(os.path.isfile(restored[1]))
+
+    def test_requires_matching_identity_and_complete_writes(self):
+        for build in (full_zip, delta_zip):
+            for change in ("format", "app", "profile", "platform", "version", "missing"):
+                with self.subTest(build=build, change=change):
+                    path = os.path.join(self.dist, "src.zip")
+                    out = os.path.join(self.dist, "bad.zip")
+                    if build == full_zip:
+                        build(path, "v1.1.0", V2)
+                    else:
+                        build(path, "v1.1.0", V1, V2)
+                    with zipfile.ZipFile(path) as source, zipfile.ZipFile(out, "w") as target:
+                        for name in source.namelist():
+                            data = source.read(name)
+                            if change == "missing" and name.endswith("working/main.py"):
+                                continue
+                            if name.endswith(package_apply.PACKAGE_FILE):
+                                data = json.dumps({**json.loads(data), change: "wrong"})
+                            target.writestr(name, data)
+                    with mock.patch.object(package_apply, "Transaction") as txn:
+                        with self.assertRaises(package_apply.ApplyError):
+                            package_apply.apply_package(self.app, out, LOG, expected_version="v1.1.0")
+                        txn.assert_not_called()
+
+    def test_repair_hashes_files_even_when_size_is_unchanged(self):
+        path = full_zip(os.path.join(self.dist, "full.zip"), "v1.1.0", V2)
+        rel = "python/python.exe"
+        write_files(self.app, {rel: b"?" * len(V2[rel])})
+        package_apply.apply_package(self.app, path, LOG, repair=True)
+        self.assert_v2()
+
+    def test_verified_launcher_upgrade_custom_copy_and_downgrade(self):
+        app = os.path.join(self.root, "data", "apps", "app")
+        binary = package_apply.PORTABLE_LAUNCHER
+        old = {**V1, binary: b"old"}
+        write_files(app, {**old, package_apply.PACKAGE_FILE: json.dumps(meta("v1.0.0", old)).encode()})
+        write_files(self.root, {"app.cmd": b"cmd", "app.exe": b"old"})
+        exe = os.path.join(self.root, "app.exe")
+        path = os.path.join(self.dist, "full.zip")
+        full_zip(path, "v1.1.0", {**V2, binary: b"next"})
+        package_apply.apply_package(app, path, LOG)
+        self.assertEqual(_sha_file(exe), _sha(b"next"))
+        write_files(self.root, {"app.exe": b"custom"})
+        full_zip(path, "v1.2.0", {**V2, binary: b"latest"})
+        package_apply.apply_package(app, path, LOG)
+        self.assertEqual(_sha_file(exe), _sha(b"custom"))
+        full_zip(path, "v1.0.0", V1)
+        with self.assertRaisesRegex(package_apply.ApplyError, "custom launcher"):
+            package_apply.apply_package(app, path, LOG)
+        self.assertEqual(package_update.installed_version(app), "v1.2.0")
+        write_files(self.root, {"app.exe": b"latest"})
+        package_apply.apply_package(app, path, LOG)
+        self.assertFalse(os.path.exists(exe))
+
+
     def test_incremental_package(self):
         # Python leaves caches in a deleted package's folder; the folder still goes.
         write_files(self.app, {"python/Lib/site-packages/gone/__pycache__/x.pyc": b"c"})
@@ -330,6 +418,13 @@ class TestClient(PackageTestCase):
         job["relaunch"] = {"argv": None}
         self.assertTrue(package_apply.run_job(job, LOG))
         return result
+
+    def test_repair_downloads_full_even_when_delta_is_available(self):
+        self.publish()
+        self.use_sources([{"type": "http", "url": self.serve(ranges=True)}])
+        result = package_update.update_to_version("v1.1.0", start=False, repair=True)
+        self.assertEqual(result["package"], "full")
+        self.assertTrue(package_apply.read_json(result["job_path"])["repair"])
 
     def test_http_source_lists_and_applies_incremental_package(self):
         self.publish()
