@@ -27,6 +27,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -106,6 +107,47 @@ def find_app_dir(environ=None, executable=None):
 
 def is_package_install():
     return find_app_dir() is not None
+
+
+def install_portable_launcher():
+    """Add the EXE to an older CMD-only install after a package update.
+
+    The old updater only writes files under data/apps/<name>. Call this from
+    the app at startup to promote the manifest-verified launcher to the root.
+    Existing files, including user replacements, are never overwritten.
+    """
+    app_dir = find_app_dir()
+    if not app_dir:
+        return False
+    app_dir = os.path.realpath(app_dir)
+    apps = os.path.dirname(app_dir)
+    data = os.path.dirname(apps)
+    if os.path.basename(apps).lower() != "apps" or os.path.basename(data).lower() != "data":
+        return False
+    name = os.path.basename(app_dir)
+    root = os.path.dirname(data)
+    target = os.path.join(root, name + ".exe")
+    if os.path.lexists(target) or not os.path.isfile(os.path.join(root, name + ".cmd")):
+        return False
+    package = read_package(app_dir)
+    filename = "pyappify-launcher.exe"
+    record = package.get("files", {}).get(filename)
+    if not record or package.get("app") != name or package.get("platform") != "win32":
+        return False
+    with tempfile.TemporaryDirectory(dir=root) as staging:
+        staged = os.path.join(staging, filename)
+        shutil.copyfile(os.path.join(app_dir, filename), staged)
+        with open(staged, "rb") as binary:
+            if hashlib.sha256(binary.read()).hexdigest() != record.get("sha256"):
+                raise PackageUpdateError("Portable launcher checksum mismatch")
+        try:
+            if os.name == "nt":
+                os.rename(staged, target)
+            else:
+                os.link(staged, target)
+        except FileExistsError:
+            return False
+    return True
 
 
 def read_package(app_dir=None):

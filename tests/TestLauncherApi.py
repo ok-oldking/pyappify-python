@@ -65,6 +65,21 @@ class TestLauncherApi(unittest.TestCase):
 
         self.assertEqual(str(configured.resolve()), found)
 
+    def test_portable_exe_is_not_the_managed_update_api(self):
+        for marker in ("pyappify-package.json", "pyappify-portable.json"):
+            with self.subTest(marker=marker), tempfile.TemporaryDirectory() as root:
+                working = Path(root, "data", "apps", "demo", "working")
+                working.mkdir(parents=True)
+                (working.parent / marker).touch()
+                Path(root, "demo.exe").touch()
+                self.assertIsNone(pyappify.find_pyappify_executable(working, {}))
+
+    def test_beta_launcher_supports_managed_checks(self):
+        pyappify.pyappify_version = "2.0.0-beta.1"
+        with mock.patch.object(pyappify.launcher, "_run_launcher_api", return_value=[]) as run:
+            self.assertEqual(pyappify.get_version_list(), [])
+            run.assert_called_once()
+
     def test_finds_executable_by_walking_parent_directories(self):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)

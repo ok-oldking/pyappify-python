@@ -16,6 +16,26 @@ from pyappify import package_apply, package_range, package_update
 LOG = logging.getLogger("test-package-update")
 
 
+class TestPortableLauncher(unittest.TestCase):
+    def test_promotes_verified_launcher_once_after_upgrade(self):
+        with tempfile.TemporaryDirectory() as root:
+            app = os.path.join(root, "data", "apps", "demo")
+            meta = {"app": "demo", "platform": "win32", "files": {
+                "pyappify-launcher.exe": {"sha256": _sha(b"new")}}}
+            write_files(root, {"demo.cmd": b"cmd"})
+            write_files(app, {package_apply.PACKAGE_FILE: json.dumps(meta).encode(),
+                              "pyappify-launcher.exe": b"broken"})
+            with mock.patch.dict(os.environ, {"PYAPPIFY_PACKAGE_DIR": app}):
+                with self.assertRaises(package_update.PackageUpdateError):
+                    package_update.install_portable_launcher()
+                write_files(app, {"pyappify-launcher.exe": b"new"})
+                self.assertTrue(package_update.install_portable_launcher())
+                self.assertEqual(_sha_file(os.path.join(root, "demo.exe")), _sha(b"new"))
+                write_files(root, {"demo.exe": b"custom"})
+                self.assertFalse(package_update.install_portable_launcher())
+                self.assertEqual(_sha_file(os.path.join(root, "demo.exe")), _sha(b"custom"))
+
+
 def _sha(data):
     return hashlib.sha256(data).hexdigest()
 

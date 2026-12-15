@@ -168,6 +168,10 @@ class TestI18n(unittest.TestCase):
 @unittest.skipIf(_tk_updater is None, "tkinter is not available")
 class TestUpdaterWindow(StandaloneRepoTestCase):
     def setUp(self):
+        # Dispose cycles from a previous window on Tk's owner thread, before
+        # a new test starts a worker that could trigger garbage collection.
+        import gc
+        gc.collect()
         super().setUp()
         try:
             self.tk_root = tkinter.Tk()
