@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pyappify"
-version = "1.0.29b2"
-description = "My awesome Python application"
+version = "1.0.29"
+description = "Python client for PyAppify launchers, portable apps and package updates"
 readme = "README.md"
 requires-python = ">=3.7"
 classifiers = [

@@ -155,6 +155,10 @@ class StandaloneRepoTestCase(unittest.TestCase):
     """A remote with version tags and a clone of it checked out at v1.0.0."""
 
     def setUp(self):
+        # A simulated relaunch must never write the test command into the user's Start menu.
+        shortcuts = mock.patch.object(standalone_updater.shortcut, "refresh_shortcuts", return_value=[])
+        shortcuts.start()
+        self.addCleanup(shortcuts.stop)
         self.root = tempfile.mkdtemp()
         self.remote = os.path.join(self.root, "remote")
         self.clone = os.path.join(self.root, "clone")
