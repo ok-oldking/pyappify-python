@@ -348,9 +348,12 @@ class _Ranged(_Quiet):
     """Answers ``Range: bytes=a-b`` like GitHub and MirrorChyan do, and counts requests."""
 
     requests = []
+    downloads = []
 
     def do_GET(self):
         header = self.headers.get("Range")
+        if self.path.endswith(".zip"):
+            type(self).downloads.append((self.path, header))
         path = self.translate_path(self.path)
         if not header or not os.path.isfile(path):
             return super().do_GET()
@@ -386,6 +389,7 @@ class TestRanges(unittest.TestCase):
 class TestClient(PackageTestCase):
     def serve(self, ranges=False):
         _Ranged.requests = []
+        _Ranged.downloads = []
         handler = functools.partial(_Ranged if ranges else _Quiet, directory=self.dist)
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -467,7 +471,7 @@ class TestClient(PackageTestCase):
 
     def test_mirrorchyan_with_cdk_downloads_its_package(self):
         self.publish(deltas=False)
-        base = self.serve()
+        base = self.serve(ranges=True)
         self.use_sources([{"type": "mirrorchyan", "rid": "app"}, {"type": "http", "url": base}])
         delta = delta_zip(os.path.join(self.dist, "mc.zip"), "v1.1.0", V1, V2)
         answer = {"version_name": "v1.1.0", "release_note": "- From MirrorChyan", "update_type": "incremental",
@@ -477,6 +481,7 @@ class TestClient(PackageTestCase):
             self.assertEqual(package_update.get_version_list()[0]["update_note"], ["From MirrorChyan"])
             result = self.update()
         self.assertEqual(query.call_args[0][3], "secret-cdk")
+        self.assertEqual(_Ranged.downloads, [("/mc.zip", None)])
         self.assertEqual(result["package"], "incremental")
         self.assert_v2()
 
@@ -590,18 +595,45 @@ class TestClient(PackageTestCase):
         self.assertEqual(_Ranged.requests, [])
         self.assert_v2()
 
-    def test_mirrorchyan_full_package_is_read_with_ranges(self):
+    def test_mirrorchyan_full_package_is_downloaded_once_without_ranges(self):
         self.publish(deltas=False)
         base = self.serve(ranges=True)
-        self.use_sources([{"type": "mirrorchyan", "rid": "app"}])
+        self.use_sources([{"type": "http", "url": base}, {"type": "mirrorchyan", "rid": "app"}])
+        package_update.set_update_source("mirrorchyan")
         package_update.set_mirrorchyan_cdk("secret-cdk")
         full = os.path.join(self.dist, "full.zip")
         answer = {"version_name": "v1.1.0", "release_note": "", "update_type": "full", "url": base + "full.zip",
                   "sha256": _sha_file(full), "filesize": os.path.getsize(full)}
         with mock.patch.object(package_update, "_mirrorchyan_query", return_value=answer):
-            self.assertEqual(self.update()["package"], "incremental")
-        self.assertTrue(_Ranged.requests)
+            self.assertEqual(self.update()["package"], "full")
+        self.assertEqual(_Ranged.downloads, [("/full.zip", None)])
         self.assert_v2()
+
+    def test_mirrorchyan_hash_failure_does_not_spend_another_download(self):
+        self.publish(deltas=False)
+        base = self.serve(ranges=True)
+        source = {"type": "mirrorchyan", "rid": "app"}
+        self.use_sources([source, source])
+        package_update.set_mirrorchyan_cdk("secret-cdk")
+        answer = {"version_name": "v1.1.0", "url": base + "full.zip", "sha256": "bad"}
+        with mock.patch.object(package_update, "_mirrorchyan_query", return_value=answer) as query:
+            with self.assertRaisesRegex(package_update.PackageUpdateError, "sha256"):
+                self.update()
+        query.assert_called_once()
+        self.assertEqual(_Ranged.downloads, [("/full.zip", None)])
+
+    def test_preferred_http_source_keeps_its_own_full_fallback(self):
+        self.publish(deltas=False)
+        base = self.serve(ranges=True)
+        self.use_sources([{"type": "http", "url": base}, {"type": "mirrorchyan", "rid": "app"}])
+        package_update.set_mirrorchyan_cdk("secret-cdk")
+        answer = {"version_name": "v1.1.0", "url": base + "paid.zip"}
+        with mock.patch.object(package_update, "_mirrorchyan_query", return_value=answer):
+            result = package_update.update_to_version("v1.1.0", start=False)
+        self.assertEqual(result["package"], "incremental")
+        job = package_apply.read_json(result["job_path"])
+        self.assertEqual(job["full_fallback"]["url"], base + "full.zip")
+        self.assertNotIn("paid.zip", json.dumps(job))
 
     def test_finds_app_dir_from_bundled_python(self):
         executable = os.path.join(self.app, "python", "pythonw.exe")
